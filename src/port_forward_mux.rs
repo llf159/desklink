@@ -20,14 +20,14 @@ pub const INITIAL_WINDOW: u32 = 64 * 1024;
 /// can make us hold — 1-byte frames would otherwise cost it one byte and us
 /// a queue entry.
 pub const MIN_FRAME_CHARGE: u32 = 64;
-pub const CHANNEL_WINDOW: u32 = 256 * 1024;
+pub const CHANNEL_WINDOW: u32 = 4 * 1024 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 /// Cap on one framed packet once the tunnel is up: a `MAX_FRAME` data frame,
 /// its protobuf envelope and the 16-byte MAC fit with room to spare. The codec
 /// otherwise takes a header declaring up to 1 GiB, and the channel window is
 /// only checked once the whole packet has arrived.
 pub const MAX_PACKET: usize = 2 * MAX_FRAME;
-pub const UPDATE_THRESHOLD: u32 = CHANNEL_WINDOW / 2;
+pub const UPDATE_THRESHOLD: u32 = CHANNEL_WINDOW / 4;
 pub const MAX_CHANNELS: usize = 256;
 pub const DATA_QUEUE_FRAMES: usize = 128;
 /// Never keep more than our own advertised window in flight, whatever the peer

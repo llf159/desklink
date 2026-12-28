@@ -36,7 +36,7 @@ internal class LocalWebDavServer(
 ) {
     companion object {
         private const val TAG = "LocalWebDavServer"
-        private const val BUFFER_SIZE = 64 * 1024
+        private const val BUFFER_SIZE = 256 * 1024
     }
 
     @Volatile
