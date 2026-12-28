@@ -104,6 +104,7 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    reverse_dav: Option<crate::reverse_dav::ReverseDavClient>,
 }
 
 #[derive(Default)]
@@ -158,6 +159,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            reverse_dav: None,
         }
     }
 
@@ -1802,6 +1804,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
                         if self.handler.is_default() {
+                            self.reverse_dav =
+                                crate::reverse_dav::ReverseDavClient::start(self.sender.clone());
                             // Startup notifications must see the current sessions' clipboard requirements.
                             #[cfg(feature = "flutter")]
                             #[cfg(not(target_os = "ios"))]
@@ -2618,6 +2622,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     self.handler.handle_terminal_response(response);
+                }
+                Some(message::Union::PortForwardChannel(ch)) => {
+                    if let Some(dav) = self.reverse_dav.as_mut() {
+                        dav.handle(ch);
+                    }
                 }
                 _ => {}
             }

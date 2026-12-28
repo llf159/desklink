@@ -1,4 +1,4 @@
-package com.carriez.flutter_hbb
+package com.mingyuan.desklink
 
 /**
  * Handle remote input and dispatch android gesture

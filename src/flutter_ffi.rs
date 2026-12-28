@@ -3209,4 +3209,14 @@ pub mod server_side {
             log::error!("Failed to sync input service state: {}", e);
         }
     }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setLocalDavPort(
+        _env: JNIEnv,
+        _class: JClass,
+        port: jni::sys::jint,
+    ) {
+        let p = u16::try_from(port).unwrap_or(0);
+        crate::reverse_dav::set_local_dav_port(p);
+    }
 }

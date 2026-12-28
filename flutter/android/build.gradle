@@ -41,6 +41,18 @@ subprojects {
             project.android.namespace = legacyNamespace
         }
     }
+    if (project.name == 'package_info_plus') {
+        project.plugins.withId('kotlin-android') {
+            project.tasks.configureEach { task ->
+                if (task.hasProperty('kotlinOptions')) {
+                    task.kotlinOptions.freeCompilerArgs += [
+                        '-Xnullability-annotations=@androidx.annotation.RecentlyNullable:ignore',
+                        '-Xnullability-annotations=@android.annotation.Nullable:ignore',
+                    ]
+                }
+            }
+        }
+    }
     def kotlinJvmTarget = java8KotlinJvmTargets[project.name]
     if (kotlinJvmTarget != null) {
         configureKotlinJvmTarget(project, kotlinJvmTarget)

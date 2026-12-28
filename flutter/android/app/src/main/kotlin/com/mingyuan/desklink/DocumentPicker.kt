@@ -1,4 +1,4 @@
-package com.carriez.flutter_hbb
+package com.mingyuan.desklink
 
 import android.app.Activity
 import android.content.Intent
@@ -23,6 +23,11 @@ internal class DocumentPicker(private val activity: Activity) {
                 result.success((activity.getExternalFilesDir(null) ?: activity.filesDir).path)
             }
             "document_folder" -> pick(result, call.argument<Boolean>("share") == true)
+            "document_shared_folder_name" -> {
+                val home = storage.home()
+                val name = home?.substringAfterLast('/')
+                result.success(name)
+            }
             else -> return false
         }
         return true

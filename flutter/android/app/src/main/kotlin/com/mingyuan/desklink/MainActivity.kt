@@ -1,4 +1,4 @@
-package com.carriez.flutter_hbb
+package com.mingyuan.desklink
 
 /**
  * Handle events from flutter
@@ -19,7 +19,9 @@ import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -77,6 +79,13 @@ class MainActivity : FlutterActivity() {
     private val documentPicker by lazy { DocumentPicker(this) }
 
     private var isAudioStart = false
+    private var activeOutgoingSessions = 0
+    private var rightAltAsSuperDown = false
+    private var twoFingerSwipeActive = false
+    private var lastSwipeX = 0f
+    private var lastSwipeY = 0f
+    private var swipeAccumX = 0f
+    private var swipeAccumY = 0f
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -111,13 +120,256 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        rightAltAsSuperDown = false
+        twoFingerSwipeActive = false
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) {
+            rightAltAsSuperDown = false
+            twoFingerSwipeActive = false
+        }
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    private fun isTouchpadTwoFingerSwipe(ev: MotionEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val isTouchpadOrMouse =
+            ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (!isTouchpadOrMouse || ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false
+        return ev.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
+    }
+
+    private fun dispatchSynthesizedWheel(ev: MotionEvent, hScroll: Float, vScroll: Float) {
+        val props = arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+            x = ev.x
+            y = ev.y
+            setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll)
+            setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll)
+        })
+        val scrollEvent = MotionEvent.obtain(
+            ev.downTime,
+            ev.eventTime,
+            MotionEvent.ACTION_SCROLL,
+            1,
+            props,
+            coords,
+            ev.metaState,
+            0,
+            ev.xPrecision,
+            ev.yPrecision,
+            ev.deviceId,
+            0,
+            InputDevice.SOURCE_MOUSE,
+            0
+        )
+        try {
+            super.dispatchGenericMotionEvent(scrollEvent)
+        } finally {
+            scrollEvent.recycle()
+        }
+    }
+
+    private fun handleTouchpadTwoFingerSwipe(ev: MotionEvent): Boolean {
+        if (!isTouchpadTwoFingerSwipe(ev)) {
+            if (twoFingerSwipeActive &&
+                (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL)
+            ) {
+                twoFingerSwipeActive = false
+                return true
+            }
+            return false
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                twoFingerSwipeActive = true
+                lastSwipeX = ev.x
+                lastSwipeY = ev.y
+                swipeAccumX = 0f
+                swipeAccumY = 0f
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!twoFingerSwipeActive) {
+                    twoFingerSwipeActive = true
+                    lastSwipeX = ev.x
+                    lastSwipeY = ev.y
+                    swipeAccumX = 0f
+                    swipeAccumY = 0f
+                    return true
+                }
+                val dx = ev.x - lastSwipeX
+                val dy = ev.y - lastSwipeY
+                lastSwipeX = ev.x
+                lastSwipeY = ev.y
+                swipeAccumX += dx
+                swipeAccumY += dy
+
+                val step = 24f * resources.displayMetrics.density
+                if (kotlin.math.abs(swipeAccumY) >= kotlin.math.abs(swipeAccumX)) {
+                    while (kotlin.math.abs(swipeAccumY) >= step) {
+                        val dir = if (swipeAccumY > 0f) 1f else -1f
+                        swipeAccumY -= dir * step
+                        swipeAccumX = 0f
+                        dispatchSynthesizedWheel(ev, 0f, dir)
+                    }
+                } else {
+                    while (kotlin.math.abs(swipeAccumX) >= step) {
+                        val dir = if (swipeAccumX > 0f) 1f else -1f
+                        swipeAccumX -= dir * step
+                        swipeAccumY = 0f
+                        dispatchSynthesizedWheel(ev, -dir, 0f)
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                twoFingerSwipeActive = false
+                swipeAccumX = 0f
+                swipeAccumY = 0f
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun rewriteTouchpadAsMouse(ev: MotionEvent): MotionEvent? {
+        val isTouchpadOrMouse =
+            ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (!isTouchpadOrMouse || ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            return null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val classification = ev.classification
+            if (classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE ||
+                classification == MotionEvent.CLASSIFICATION_PINCH
+            ) {
+                return null
+            }
+        }
+        val count = ev.pointerCount
+        if (count <= 0) return null
+        var needsRewrite = false
+        for (i in 0 until count) {
+            val toolType = ev.getToolType(i)
+            if (toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN) {
+                needsRewrite = true
+                break
+            }
+        }
+        if (!needsRewrite) return null
+
+        val props = Array(count) { MotionEvent.PointerProperties() }
+        val coords = Array(count) { MotionEvent.PointerCoords() }
+        for (i in 0 until count) {
+            ev.getPointerProperties(i, props[i])
+            ev.getPointerCoords(i, coords[i])
+            if (props[i].toolType == MotionEvent.TOOL_TYPE_FINGER ||
+                props[i].toolType == MotionEvent.TOOL_TYPE_UNKNOWN
+            ) {
+                props[i].toolType = MotionEvent.TOOL_TYPE_MOUSE
+            }
+        }
+        return MotionEvent.obtain(
+            ev.downTime,
+            ev.eventTime,
+            ev.action,
+            count,
+            props,
+            coords,
+            ev.metaState,
+            ev.buttonState,
+            ev.xPrecision,
+            ev.yPrecision,
+            ev.deviceId,
+            ev.edgeFlags,
+            InputDevice.SOURCE_MOUSE,
+            ev.flags
+        )
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val rewritten = rewriteTouchpadAsMouse(ev)
+        if (rewritten != null) {
+            return try {
+                super.dispatchGenericMotionEvent(rewritten)
+            } finally {
+                rewritten.recycle()
+            }
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (handleTouchpadTwoFingerSwipe(ev)) {
+            return true
+        }
+        val rewritten = rewriteTouchpadAsMouse(ev)
+        if (rewritten != null) {
+            return try {
+                super.dispatchTouchEvent(rewritten)
+            } finally {
+                rewritten.recycle()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun remapRightAltToSuper(event: KeyEvent): KeyEvent {
+        val isRightAlt = event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+        if (isRightAlt) {
+            rightAltAsSuperDown = event.action == KeyEvent.ACTION_DOWN
+        }
+        val hasRightAltMeta = (event.metaState and KeyEvent.META_ALT_RIGHT_ON) != 0
+        if (!isRightAlt && !rightAltAsSuperDown && !hasRightAltMeta) {
+            return event
+        }
+
+        var meta = event.metaState and KeyEvent.META_ALT_RIGHT_ON.inv()
+        if ((meta and KeyEvent.META_ALT_LEFT_ON) == 0) {
+            meta = meta and KeyEvent.META_ALT_ON.inv()
+        }
+        if (rightAltAsSuperDown || (!isRightAlt && hasRightAltMeta)) {
+            meta = meta or KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON
+        } else {
+            meta = meta and KeyEvent.META_META_LEFT_ON.inv()
+            if ((meta and KeyEvent.META_META_RIGHT_ON) == 0) {
+                meta = meta and KeyEvent.META_META_ON.inv()
+            }
+        }
+
+        val keyCode = if (isRightAlt) KeyEvent.KEYCODE_META_LEFT else event.keyCode
+        // Linux evdev KEY_LEFTMETA = 125 (maps to USB HID 0x000700E3 in Flutter).
+        val scanCode = if (isRightAlt) 125 else event.scanCode
+        return KeyEvent(
+            event.downTime,
+            event.eventTime,
+            event.action,
+            keyCode,
+            event.repeatCount,
+            meta,
+            event.deviceId,
+            scanCode,
+            event.flags,
+            event.source
+        )
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
-            // Android can drop modifier-first input when the native view has no focus.
+        val mappedEvent = remapRightAltToSuper(event)
+        if (mappedEvent.action == KeyEvent.ACTION_DOWN && currentFocus == null) {
+            // Android can drop physical keyboard input when the native view has no focus.
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
         }
-        return super.dispatchKeyEvent(event)
+        return super.dispatchKeyEvent(mappedEvent)
     }
 
     private fun requestMediaProjection() {
@@ -264,6 +516,8 @@ class MainActivity : FlutterActivity() {
         // for recreation (configuration change, "don't keep activities"),
         // which must not tear down a live session.
         if (isFinishing) {
+            activeOutgoingSessions = 0
+            SessionKeepAliveService.stop(this)
             FFI.closeAllSessions()
         }
         mainService?.let {
@@ -673,6 +927,25 @@ class MainActivity : FlutterActivity() {
                 }
                 "on_voice_call_closed" -> {
                     onVoiceCallClosed()
+                }
+                "session_keep_alive" -> {
+                    val active = call.arguments as? Boolean ?: false
+                    if (active) {
+                        activeOutgoingSessions++
+                        try {
+                            SessionKeepAliveService.start(this)
+                        } catch (e: Exception) {
+                            Log.w(logTag, "Failed to start SessionKeepAliveService", e)
+                        }
+                    } else {
+                        if (activeOutgoingSessions > 0) {
+                            activeOutgoingSessions--
+                        }
+                        if (activeOutgoingSessions == 0) {
+                            SessionKeepAliveService.stop(this)
+                        }
+                    }
+                    result.success(true)
                 }
                 else -> {
                     result.error("-1", "No such method", null)

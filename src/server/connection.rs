@@ -394,6 +394,7 @@ pub struct Connection<'a> {
     terminal: bool,
     port_forward_socket: Option<Framed<TcpStream, BytesCodec>>,
     port_forward_mux: Option<super::port_forward_mux::PortForwardMux>,
+    reverse_dav: Option<crate::reverse_dav::ReverseDavServer>,
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
     authorized: bool,
@@ -641,6 +642,7 @@ impl Connection<'_> {
             terminal: false,
             port_forward_socket: None,
             port_forward_mux: None,
+            reverse_dav: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
             authorized: false,
@@ -2529,7 +2531,12 @@ impl Connection<'_> {
 
     fn handle_port_forward_channel(&mut self, ch: PortForwardChannel) {
         let Some(mux) = self.port_forward_mux.as_mut() else {
-            log::debug!("port forward channel frame on a non-multiplexed connection");
+            if let Some(tx) = self.inner.tx.clone() {
+                let dav = self
+                    .reverse_dav
+                    .get_or_insert_with(|| crate::reverse_dav::ReverseDavServer::new(tx));
+                dav.handle(ch);
+            }
             return;
         };
         mux.handle(ch, || {
@@ -5612,6 +5619,9 @@ impl Connection<'_> {
         self.port_forward_socket.take();
         if let Some(mut mux) = self.port_forward_mux.take() {
             mux.close_all();
+        }
+        if let Some(mut dav) = self.reverse_dav.take() {
+            dav.close_all();
         }
     }
 

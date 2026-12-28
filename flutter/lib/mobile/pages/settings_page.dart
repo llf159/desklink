@@ -108,6 +108,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _isUsingPublicServer = false;
   var _allowAskForNoteAtEndOfConnection = false;
   var _preventSleepWhileConnected = true;
+  String? _sharedMountFolderName;
 
   _SettingsState() {
     _enableAbr = option2bool(
@@ -173,6 +174,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
       if (await checkAndUpdateStartOnBoot()) {
         update = true;
+      }
+
+      if (isAndroid) {
+        try {
+          final folderName = await gFFI
+              .invokeMethodWithResult<String>("document_shared_folder_name");
+          if (folderName != null && folderName.isNotEmpty) {
+            _sharedMountFolderName = folderName;
+            update = true;
+          }
+        } catch (_) {}
       }
 
       // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
@@ -766,6 +778,30 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ],
           ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
+          if (isAndroid)
+            SettingsTile(
+              title: const Text('挂载共享文件夹'),
+              description: Text(_sharedMountFolderName ?? '默认应用目录（点击选择公共目录）'),
+              leading: const Icon(Icons.folder_shared),
+              onPressed: (context) async {
+                try {
+                  final raw = await gFFI.invokeMethodWithResult<String>(
+                      "document_folder", {"share": true});
+                  if (raw != null && raw.isNotEmpty) {
+                    final parsed = jsonDecode(raw);
+                    final name =
+                        parsed is Map ? parsed['name'] as String? : null;
+                    if (mounted && name != null && name.isNotEmpty) {
+                      setState(() {
+                        _sharedMountFolderName = name;
+                      });
+                    }
+                  }
+                } catch (e) {
+                  showToast('选择目录失败: $e');
+                }
+              },
+            ),
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),
