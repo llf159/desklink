@@ -276,7 +276,14 @@ pub fn is_cursor_embedded() -> bool {
     if is_x11() {
         x11::IS_CURSOR_EMBEDDED
     } else {
-        false
+        #[cfg(feature = "wayland")]
+        {
+            crate::wayland::pipewire::is_cursor_embedded()
+        }
+        #[cfg(not(feature = "wayland"))]
+        {
+            false
+        }
     }
 }
 

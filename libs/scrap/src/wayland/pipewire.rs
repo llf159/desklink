@@ -37,6 +37,12 @@ lazy_static! {
     pub static ref RDP_SESSION_INFO: Mutex<Option<RdpSessionInfo>> = Mutex::new(None);
 }
 
+static WAYLAND_CURSOR_EMBEDDED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_cursor_embedded() -> bool {
+    WAYLAND_CURSOR_EMBEDDED.load(Ordering::Relaxed)
+}
+
 #[derive(Serialize, Deserialize)]
 // For KDE Plasma only, because GNOME provides position info.
 struct PipewireDisplayOffsetCache {
@@ -1234,13 +1240,16 @@ fn on_create_session_response(
             }
             args.insert("types".into(), Variant(Box::new(1u32))); //| 2u32)));
 
+            let mut embedded = false;
             if capture_cursor {
-                get_available_cursor_modes().ok().map(|modes| {
+                if let Ok(modes) = get_available_cursor_modes() {
                     if modes & 0x2 != 0 {
                         args.insert("cursor_mode".to_string(), Variant(Box::new(2u32)));
+                        embedded = true;
                     }
-                });
+                }
             }
+            WAYLAND_CURSOR_EMBEDDED.store(embedded, Ordering::Relaxed);
 
             trace.waiting(PortalStage::SelectSources);
             handle_response(
@@ -1438,7 +1447,7 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
     };
 
     if rdp_connection.is_none() {
-        let (conn, fd, streams, session, is_support_restore_token) = request_remote_desktop(false)?;
+        let (conn, fd, streams, session, is_support_restore_token) = request_remote_desktop(true)?;
         let conn = Arc::new(conn);
 
         let rdp_info = RdpSessionInfo {
