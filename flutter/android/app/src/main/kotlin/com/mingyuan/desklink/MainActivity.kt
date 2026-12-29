@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
@@ -641,6 +642,12 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
 
+                }
+                "has_hardware_keyboard" -> {
+                    val cfg = resources.configuration
+                    val hasHwKeyboard = cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                        cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+                    result.success(hasHwKeyboard)
                 }
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)

@@ -289,13 +289,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       );
 
+  void _exitSoftKeyboardToPhysical() {
+    _timer?.cancel();
+    _showEdit = false;
+    if (isAndroid &&
+        gFFI.chatModel.chatWindowOverlayEntry == null &&
+        gFFI.ffiModel.pi.version.isNotEmpty) {
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+    }
+    _mobileFocusNode.unfocus();
+    _physicalFocusNode.requestFocus();
+  }
+
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
-        gFFI.invokeMethod("enable_soft_keyboard", false);
+        _exitSoftKeyboardToPhysical();
       }
 
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
@@ -445,7 +457,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.inputKey(char);
   }
 
-  void openKeyboard() {
+  Future<void> openKeyboard() async {
+    if (isAndroid && await gFFI.invokeMethod("has_hardware_keyboard") == true) {
+      _exitSoftKeyboardToPhysical();
+      if (mounted) {
+        setState(() {});
+      }
+      showToast('已连接实体键盘，直接使用电脑输入法');
+      return;
+    }
     final allowWaylandKeyboard =
         mainGetPeerBoolOptionSync(widget.id, kPeerOptionAllowWaylandKeyboard);
     if (shouldShowWaylandKeyboardPrompt(
@@ -590,8 +610,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
+  bool _handleLocalKeyEvent(KeyEvent event) {
+    if (isAndroid &&
+        _showEdit &&
+        event is KeyDownEvent &&
+        gFFI.chatModel.chatWindowOverlayEntry == null) {
+      _exitSoftKeyboardToPhysical();
+      if (mounted) {
+        setState(() {});
+      }
+    }
+    return handleMobileLocalKeyEvent(event,
+        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+        inputModel: inputModel);
+  }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);

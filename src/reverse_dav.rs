@@ -436,9 +436,48 @@ fn symlink_path() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+async fn cleanup_stale_linux_gio_mounts(active_port: u16) {
+    let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let gvfs_dir = std::path::PathBuf::from(runtime_dir).join("gvfs");
+    let Ok(entries) = std::fs::read_dir(&gvfs_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("dav:") || !name.contains("host=127.0.0.1") {
+            continue;
+        }
+        let Some(port_part) = name.split(',').find_map(|seg| seg.strip_prefix("port=")) else {
+            continue;
+        };
+        let Ok(old_port) = port_part.parse::<u16>() else {
+            continue;
+        };
+        if old_port == active_port {
+            continue;
+        }
+        let alive = matches!(
+            timeout(150, TcpStream::connect(("127.0.0.1", old_port))).await,
+            Ok(Ok(_))
+        );
+        if !alive {
+            let old_uri = format!("dav://127.0.0.1:{}/", old_port);
+            let _ = tokio::process::Command::new("gio")
+                .args(["mount", "-u", "-f", &old_uri])
+                .status()
+                .await;
+            log::info!("reverse_dav: cleaned stale mount {}", old_uri);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn spawn_linux_gio_mount(port: u16) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        cleanup_stale_linux_gio_mounts(port).await;
         let uri = format!("dav://127.0.0.1:{}/", port);
         let status = tokio::process::Command::new("gio")
             .args(["mount", &uri])
@@ -490,6 +529,6 @@ fn spawn_linux_gio_unmount(port: u16) {
         }
     }
     let _ = std::process::Command::new("gio")
-        .args(["mount", "-u", &uri])
+        .args(["mount", "-u", "-f", &uri])
         .spawn();
 }
