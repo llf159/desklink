@@ -307,7 +307,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
-        _exitSoftKeyboardToPhysical();
+        if (_showEdit) {
+          _exitSoftKeyboardToPhysical();
+        } else {
+          gFFI.invokeMethod("enable_soft_keyboard", false);
+        }
       }
 
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
@@ -610,20 +614,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  bool _handleLocalKeyEvent(KeyEvent event) {
-    if (isAndroid &&
-        _showEdit &&
-        event is KeyDownEvent &&
-        gFFI.chatModel.chatWindowOverlayEntry == null) {
-      _exitSoftKeyboardToPhysical();
-      if (mounted) {
-        setState(() {});
-      }
-    }
-    return handleMobileLocalKeyEvent(event,
-        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
-        inputModel: inputModel);
-  }
+  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
+      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
