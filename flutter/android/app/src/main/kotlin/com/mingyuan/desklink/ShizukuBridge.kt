@@ -40,6 +40,9 @@ object ShizukuBridge {
     private var shizukuDavPort: Int = 0
 
     @Volatile
+    private var localAdbPort: Int = 0
+
+    @Volatile
     private var serviceUid: Int = -1
 
     @Volatile
@@ -94,6 +97,7 @@ object ShizukuBridge {
                         FFI.setLocalDavPort(port)
                         Log.i(TAG, "Switched WebDAV to Shizuku POSIX server on 127.0.0.1:$port (uid=$serviceUid)")
                     }
+                    refreshAdbPortLocked(svc)
                     svc.setClipboardCallback(clipboardCallback)
                     notifyInputReady(true)
                     notifyStatusChanged()
@@ -144,6 +148,38 @@ object ShizukuBridge {
             Log.w(TAG, "Shizuku listener init failed: ${e.message}")
         }
         tryBindIfPermitted()
+        refreshAdbPortAsync()
+    }
+
+    private fun refreshAdbPortLocked(svc: IDeskLinkShizukuService?) {
+        val detected = try {
+            svc?.findAdbPort() ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        val finalPort = if (detected > 0) {
+            detected
+        } else {
+            try {
+                java.net.Socket().use { s ->
+                    s.connect(java.net.InetSocketAddress("127.0.0.1", 5555), 100)
+                    5555
+                }
+            } catch (_: Exception) {
+                0
+            }
+        }
+        if (finalPort != localAdbPort) {
+            localAdbPort = finalPort
+            FFI.setLocalAdbPort(finalPort)
+            Log.i(TAG, "Detected local ADB port: $finalPort")
+        }
+    }
+
+    fun refreshAdbPortAsync() {
+        thread(isDaemon = true, name = "DeskLink-ADB-Probe") {
+            refreshAdbPortLocked(service)
+        }
     }
 
     fun tryBindIfPermitted() {
@@ -188,6 +224,7 @@ object ShizukuBridge {
             "bound" to isBound,
             "uid" to serviceUid,
             "davPort" to shizukuDavPort,
+            "adbPort" to localAdbPort,
             "davMode" to if (isWebDavActive) "shizuku_sdcard" else "saf",
             "davRoot" to if (isWebDavActive) DEFAULT_ROOT else "",
         )

@@ -22,9 +22,11 @@ use std::{
 };
 
 pub const REVERSE_DAV_HOST: &str = "__desklink_dav__";
+pub const REVERSE_ADB_HOST: &str = "__desklink_adb__";
 const CONNECT_TIMEOUT_MS: u64 = 4000;
 
 static LOCAL_DAV_PORT: AtomicU16 = AtomicU16::new(0);
+static LOCAL_ADB_PORT: AtomicU16 = AtomicU16::new(0);
 
 pub fn set_local_dav_port(port: u16) {
     LOCAL_DAV_PORT.store(port, Ordering::Relaxed);
@@ -33,6 +35,15 @@ pub fn set_local_dav_port(port: u16) {
 
 pub fn local_dav_port() -> u16 {
     LOCAL_DAV_PORT.load(Ordering::Relaxed)
+}
+
+pub fn set_local_adb_port(port: u16) {
+    LOCAL_ADB_PORT.store(port, Ordering::Relaxed);
+    log::info!("reverse_dav: local ADB port set to {}", port);
+}
+
+pub fn local_adb_port() -> u16 {
+    LOCAL_ADB_PORT.load(Ordering::Relaxed)
 }
 
 struct ChannelEntry {
@@ -55,7 +66,8 @@ pub struct ReverseDavClient {
 impl ReverseDavClient {
     pub fn start(sender: mpsc::UnboundedSender<Data>) -> Option<Self> {
         let local_port = local_dav_port();
-        if local_port == 0 {
+        let adb_port = local_adb_port();
+        if local_port == 0 && adb_port == 0 {
             return None;
         }
         let (data_tx, mut data_rx) = mpsc::channel::<Message>(DATA_QUEUE_FRAMES);
@@ -96,11 +108,20 @@ impl ReverseDavClient {
             data: data_tx,
             control: ctrl_tx,
         };
-        let _ = sink.send_control(open_msg(0, REVERSE_DAV_HOST, local_port as i32, CHANNEL_WINDOW));
-        log::info!(
-            "reverse_dav client announced local WebDAV port {}",
-            local_port
-        );
+        if local_port > 0 {
+            let _ = sink.send_control(open_msg(0, REVERSE_DAV_HOST, local_port as i32, CHANNEL_WINDOW));
+            log::info!(
+                "reverse_dav client announced local WebDAV port {}",
+                local_port
+            );
+        }
+        if adb_port > 0 {
+            let _ = sink.send_control(open_msg(0, REVERSE_ADB_HOST, adb_port as i32, CHANNEL_WINDOW));
+            log::info!(
+                "reverse_dav client announced local ADB port {}",
+                adb_port
+            );
+        }
         Some(Self {
             local_port,
             sink,
@@ -112,7 +133,21 @@ impl ReverseDavClient {
     pub fn handle(&mut self, frame: PortForwardChannel) {
         match frame.union {
             Some(port_forward_channel::Union::Open(open)) => {
-                if open.channel_id <= 0 || open.host != REVERSE_DAV_HOST {
+                if open.channel_id <= 0 {
+                    return;
+                }
+                let target_port = match open.host.as_str() {
+                    REVERSE_DAV_HOST => {
+                        let p = local_dav_port();
+                        if p > 0 { p } else { self.local_port }
+                    }
+                    REVERSE_ADB_HOST => local_adb_port(),
+                    _ => return,
+                };
+                if target_port == 0 {
+                    let _ = self
+                        .sink
+                        .send_control(opened_msg(open.channel_id, false, "service not ready", 0));
                     return;
                 }
                 let id = open.channel_id;
@@ -137,7 +172,7 @@ impl ReverseDavClient {
                         },
                     );
                 }
-                let local_port = self.local_port;
+                let local_port = target_port;
                 let sink = self.sink.clone();
                 let channels = self.channels.clone();
                 let teardown_rx = self.teardown.subscribe();
@@ -246,6 +281,8 @@ pub struct ReverseDavServer {
     next_id: Arc<AtomicI32>,
     active_port: Option<u16>,
     teardown: Option<watch::Sender<bool>>,
+    active_adb_port: Option<u16>,
+    adb_teardown: Option<watch::Sender<bool>>,
 }
 
 impl ReverseDavServer {
@@ -256,6 +293,8 @@ impl ReverseDavServer {
             next_id: Arc::new(AtomicI32::new(1)),
             active_port: None,
             teardown: None,
+            active_adb_port: None,
+            adb_teardown: None,
         }
     }
 
@@ -264,6 +303,8 @@ impl ReverseDavServer {
             Some(port_forward_channel::Union::Open(open)) => {
                 if open.channel_id == 0 && open.host == REVERSE_DAV_HOST {
                     self.start_listener();
+                } else if open.channel_id == 0 && open.host == REVERSE_ADB_HOST {
+                    self.start_adb_listener();
                 }
             }
             Some(port_forward_channel::Union::Opened(opened)) => {
@@ -307,7 +348,7 @@ impl ReverseDavServer {
     }
 
     fn start_listener(&mut self) {
-        self.close_all();
+        self.stop_dav_listener();
         let std_listener = match std::net::TcpListener::bind("127.0.0.1:0") {
             Ok(l) => {
                 let _ = l.set_nonblocking(true);
@@ -410,17 +451,140 @@ impl ReverseDavServer {
         spawn_linux_gio_mount(port);
     }
 
-    pub fn close_all(&mut self) {
+    fn start_adb_listener(&mut self) {
+        self.stop_adb_listener();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:15555")
+            .or_else(|_| std::net::TcpListener::bind("127.0.0.1:0"));
+        let std_listener = match std_listener {
+            Ok(l) => {
+                let _ = l.set_nonblocking(true);
+                l
+            }
+            Err(e) => {
+                log::error!("reverse_dav: failed to bind loopback ADB listener: {}", e);
+                return;
+            }
+        };
+        let port = match std_listener.local_addr() {
+            Ok(a) => a.port(),
+            Err(e) => {
+                log::error!("reverse_dav: failed to get ADB listener port: {}", e);
+                return;
+            }
+        };
+        let listener = match TcpListener::from_std(std_listener) {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!("reverse_dav: failed to create tokio ADB listener: {}", e);
+                return;
+            }
+        };
+
+        let (teardown_tx, mut teardown_rx) = watch::channel(false);
+        self.active_adb_port = Some(port);
+        self.adb_teardown = Some(teardown_tx.clone());
+
+        let sink = FrameSink::Direct(self.tx.clone());
+        let channels = self.channels.clone();
+        let next_id = self.next_id.clone();
+
+        log::info!("reverse_dav server ADB tunnel listening on 127.0.0.1:{}", port);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = teardown_rx.changed() => break,
+                    res = listener.accept() => {
+                        let Ok((stream, _)) = res else {
+                            break;
+                        };
+                        let _ = stream.set_nodelay(true);
+                        let id = next_id.fetch_add(1, Ordering::Relaxed);
+                        let (in_tx, in_rx) = mpsc::unbounded_channel();
+                        let (opened_tx, opened_rx) = oneshot::channel();
+                        let credit = Arc::new(SendCredit::new(INITIAL_WINDOW));
+                        let window = Arc::new(Mutex::new(RecvWindow::new(CHANNEL_WINDOW)));
+                        {
+                            let mut guard = channels.lock().unwrap();
+                            if guard.len() >= MAX_CHANNELS {
+                                continue;
+                            }
+                            guard.insert(id, ChannelEntry {
+                                inbound: in_tx,
+                                credit: credit.clone(),
+                                window: window.clone(),
+                                opened: Some(opened_tx),
+                            });
+                        }
+                        if sink.send_control(open_msg(id, REVERSE_ADB_HOST, 0, CHANNEL_WINDOW)).is_err() {
+                            channels.lock().unwrap().remove(&id);
+                            break;
+                        }
+                        let sink_c = sink.clone();
+                        let channels_c = channels.clone();
+                        let td_c = teardown_tx.subscribe();
+                        tokio::spawn(async move {
+                            match timeout(CONNECT_TIMEOUT_MS, opened_rx).await {
+                                Ok(Ok(opened)) if opened.success => {
+                                    credit.raise_initial(opened.window);
+                                    let (reader, writer) = stream.into_split();
+                                    run_channel(
+                                        id,
+                                        reader,
+                                        writer,
+                                        Vec::new(),
+                                        Vec::new(),
+                                        credit,
+                                        window,
+                                        in_rx,
+                                        sink_c,
+                                        td_c,
+                                    )
+                                    .await;
+                                }
+                                _ => {
+                                    let _ = sink_c.send_control(close_msg(id));
+                                }
+                            }
+                            channels_c.lock().unwrap().remove(&id);
+                        });
+                    }
+                }
+            }
+        });
+
+        #[cfg(target_os = "linux")]
+        spawn_linux_adb_connect(port);
+    }
+
+    fn stop_dav_listener(&mut self) {
         if let Some(td) = self.teardown.take() {
             let _ = td.send(true);
         }
-        self.channels.lock().unwrap().clear();
         if let Some(port) = self.active_port.take() {
             #[cfg(target_os = "linux")]
             spawn_linux_gio_unmount(port);
             #[cfg(not(target_os = "linux"))]
             let _ = port;
         }
+    }
+
+    fn stop_adb_listener(&mut self) {
+        if let Some(td) = self.adb_teardown.take() {
+            let _ = td.send(true);
+        }
+        if let Some(port) = self.active_adb_port.take() {
+            #[cfg(target_os = "linux")]
+            spawn_linux_adb_disconnect(port);
+            #[cfg(not(target_os = "linux"))]
+            let _ = port;
+        }
+    }
+
+    pub fn close_all(&mut self) {
+        self.stop_dav_listener();
+        self.stop_adb_listener();
+        self.channels.lock().unwrap().clear();
     }
 }
 
@@ -530,5 +694,32 @@ fn spawn_linux_gio_unmount(port: u16) {
     }
     let _ = std::process::Command::new("gio")
         .args(["mount", "-u", "-f", &uri])
+        .spawn();
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_adb_connect(port: u16) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let target = format!("127.0.0.1:{}", port);
+        match tokio::process::Command::new("adb")
+            .args(["connect", &target])
+            .output()
+            .await
+        {
+            Ok(out) => {
+                let msg = String::from_utf8_lossy(&out.stdout);
+                log::info!("reverse_dav: adb connect {} -> {}", target, msg.trim());
+            }
+            Err(e) => log::warn!("reverse_dav: failed to spawn adb connect: {}", e),
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_adb_disconnect(port: u16) {
+    let target = format!("127.0.0.1:{}", port);
+    let _ = std::process::Command::new("adb")
+        .args(["disconnect", &target])
         .spawn();
 }

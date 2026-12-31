@@ -113,6 +113,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuBridge.tryBindIfPermitted()
+        ShizukuBridge.refreshAdbPortAsync()
         val inputPer = InputService.isOpen || ShizukuBridge.isBound
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(

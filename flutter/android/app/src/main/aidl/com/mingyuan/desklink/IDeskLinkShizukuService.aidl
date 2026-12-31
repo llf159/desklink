@@ -15,4 +15,5 @@ interface IDeskLinkShizukuService {
     boolean injectKeyEvent(int action, int keyCode, int metaState) = 9;
     boolean injectText(String text) = 10;
     boolean setScreenPower(boolean on) = 11;
+    int findAdbPort() = 12;
 }

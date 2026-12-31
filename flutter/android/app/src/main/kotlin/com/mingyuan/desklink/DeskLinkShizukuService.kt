@@ -428,6 +428,62 @@ class DeskLinkShizukuService @Keep constructor() : IDeskLinkShizukuService.Stub(
             injectKeyEvent(KeyEvent.ACTION_UP, key, 0)
     }
 
+    private fun isLoopbackPortOpen(port: Int): Boolean {
+        if (port !in 1..65535) return false
+        return try {
+            Socket().use { s ->
+                s.connect(java.net.InetSocketAddress("127.0.0.1", port), 120)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun readPropInt(prop: String): Int {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("getprop", prop))
+            val out = p.inputStream.bufferedReader().readText().trim()
+            p.waitFor()
+            out.toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    override fun findAdbPort(): Int {
+        val tcpProp = readPropInt("service.adb.tcp.port")
+        if (tcpProp > 0 && isLoopbackPortOpen(tcpProp)) return tcpProp
+        if (isLoopbackPortOpen(5555)) return 5555
+        val tlsProp = readPropInt("service.adb.tls.port")
+        if (tlsProp > 0 && isLoopbackPortOpen(tlsProp)) return tlsProp
+
+        // Fallback: inspect listening sockets of adbd (same uid=2000 shell)
+        val cmds = listOf(
+            arrayOf("ss", "-tlnp"),
+            arrayOf("netstat", "-tlnp"),
+        )
+        val portRegex = Regex(":(\\d+)\\s")
+        for (cmd in cmds) {
+            try {
+                val p = Runtime.getRuntime().exec(cmd)
+                val lines = p.inputStream.bufferedReader().readLines()
+                p.waitFor()
+                for (line in lines) {
+                    if (!line.contains("adbd")) continue
+                    for (m in portRegex.findAll(line)) {
+                        val port = m.groupValues[1].toIntOrNull() ?: continue
+                        if (port >= 5555 && port != 5037 && isLoopbackPortOpen(port)) {
+                            return port
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return 0
+    }
+
     // ==================== Direct POSIX File WebDAV Server ====================
 
     override fun startWebDav(rootPath: String?): Int {

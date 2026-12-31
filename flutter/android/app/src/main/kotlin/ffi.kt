@@ -31,4 +31,5 @@ object FFI {
     external fun setDocumentLogsEnabled(enabled: Boolean)
     external fun setInputServiceOpen(open: Boolean)
     external fun setLocalDavPort(port: Int)
+    external fun setLocalAdbPort(port: Int)
 }
