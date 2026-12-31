@@ -112,7 +112,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        val inputPer = InputService.isOpen
+        ShizukuBridge.tryBindIfPermitted()
+        val inputPer = InputService.isOpen || ShizukuBridge.isBound
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
@@ -605,7 +606,7 @@ class MainActivity : FlutterActivity() {
                 "check_service" -> {
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
-                        mapOf("name" to "input", "value" to InputService.isOpen.toString())
+                        mapOf("name" to "input", "value" to (InputService.isOpen || ShizukuBridge.isBound).toString())
                     )
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
@@ -648,6 +649,25 @@ class MainActivity : FlutterActivity() {
                     val hasHwKeyboard = cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
                         cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
                     result.success(hasHwKeyboard)
+                }
+                "shizuku_status" -> {
+                    result.success(JSONObject(ShizukuBridge.getStatus()).toString())
+                }
+                "shizuku_request_permission" -> {
+                    result.success(ShizukuBridge.requestPermission())
+                }
+                "shizuku_grant_permissions" -> {
+                    thread {
+                        val ok = ShizukuBridge.grantPermissionsNow()
+                        runOnUiThread { result.success(ok) }
+                    }
+                }
+                "shizuku_set_screen_power" -> {
+                    val on = call.arguments as? Boolean ?: true
+                    thread {
+                        val ok = ShizukuBridge.setScreenPower(on)
+                        runOnUiThread { result.success(ok) }
+                    }
                 }
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)

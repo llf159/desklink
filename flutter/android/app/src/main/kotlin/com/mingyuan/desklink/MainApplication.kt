@@ -19,11 +19,13 @@ class MainApplication : Application() {
         super.onCreate()
         Log.d(TAG, "App start")
         FFI.onAppStart(applicationContext)
+        var davPort = 0
         try {
-            val davPort = localWebDavServer.start()
+            davPort = localWebDavServer.start()
             FFI.setLocalDavPort(davPort)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start local WebDAV server", e)
         }
+        ShizukuBridge.init(this, davPort)
     }
 }

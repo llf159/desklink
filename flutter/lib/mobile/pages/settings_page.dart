@@ -109,6 +109,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _allowAskForNoteAtEndOfConnection = false;
   var _preventSleepWhileConnected = true;
   String? _sharedMountFolderName;
+  String _shizukuState = 'unknown';
+  String _shizukuDavMode = 'saf';
 
   _SettingsState() {
     _enableAbr = option2bool(
@@ -158,6 +160,46 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
   }
 
+  Future<bool> _refreshShizukuStatus({bool triggerSetState = true}) async {
+    if (!isAndroid) return false;
+    try {
+      final raw = await gFFI.invokeMethodWithResult<String>("shizuku_status");
+      if (raw != null && raw.isNotEmpty) {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map) {
+          final nextState = parsed['state'] as String? ?? 'unknown';
+          final nextDav = parsed['davMode'] as String? ?? 'saf';
+          if (nextState != _shizukuState || nextDav != _shizukuDavMode) {
+            _shizukuState = nextState;
+            _shizukuDavMode = nextDav;
+            if (triggerSetState && mounted) {
+              setState(() {});
+            }
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  String _shizukuStatusText() {
+    switch (_shizukuState) {
+      case 'bound':
+        return '已激活（/sdcard 全盘挂载 · 后台剪贴板 · 免无障碍注入）';
+      case 'unauthorized':
+        return 'Shizuku 已运行，点击授权';
+      case 'ready':
+        return '已授权，点击连接 Shizuku 服务';
+      case 'not_running':
+        return 'Shizuku 未启动，请先在 Shizuku App 中启动';
+      case 'not_installed':
+        return '未安装 Shizuku（当前使用标准模式）';
+      default:
+        return '点击检测或授权 Shizuku';
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -185,6 +227,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             update = true;
           }
         } catch (_) {}
+        if (await _refreshShizukuStatus(triggerSetState: false)) {
+          update = true;
+        }
       }
 
       // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
@@ -780,8 +825,39 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (isAndroid)
             SettingsTile(
+              title: const Text('Shizuku 增强模式'),
+              description: Text(_shizukuStatusText()),
+              leading: Icon(
+                Icons.bolt,
+                color: _shizukuState == 'bound' ? Colors.green : null,
+              ),
+              onPressed: (context) async {
+                try {
+                  final res = await gFFI
+                      .invokeMethodWithResult<String>("shizuku_request_permission");
+                  if (res == 'not_installed') {
+                    showToast('未安装 Shizuku');
+                  } else if (res == 'not_running') {
+                    showToast('请先在 Shizuku App 中启动服务');
+                  } else if (res == 'bound') {
+                    await gFFI.invokeMethod("shizuku_grant_permissions");
+                    showToast('Shizuku 已激活，权限已刷新');
+                  } else if (res == 'requested') {
+                    showToast('请在弹窗中允许 Shizuku 授权');
+                  }
+                  await Future.delayed(const Duration(milliseconds: 900));
+                  await _refreshShizukuStatus();
+                } catch (e) {
+                  showToast('Shizuku 操作失败: $e');
+                }
+              },
+            ),
+          if (isAndroid)
+            SettingsTile(
               title: const Text('挂载共享文件夹'),
-              description: Text(_sharedMountFolderName ?? '默认应用目录（点击选择公共目录）'),
+              description: Text(_shizukuDavMode == 'shizuku_sdcard'
+                  ? '/sdcard（Shizuku 全盘直通，点击可另选 SAF 备用目录）'
+                  : (_sharedMountFolderName ?? '默认应用目录（点击选择公共目录）')),
               leading: const Icon(Icons.folder_shared),
               onPressed: (context) async {
                 try {

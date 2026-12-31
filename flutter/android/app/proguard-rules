@@ -5,3 +5,9 @@
 
 # Keep rustls-platform-verifier classes for JNI
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# Keep Shizuku UserService and AIDL interfaces
+-keep class com.mingyuan.desklink.DeskLinkShizukuService { *; }
+-keep class com.mingyuan.desklink.IDeskLinkShizukuService** { *; }
+-keep class com.mingyuan.desklink.IClipboardCallback** { *; }
+-keep class rikka.shizuku.** { *; }

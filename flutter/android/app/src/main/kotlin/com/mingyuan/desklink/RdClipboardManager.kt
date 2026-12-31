@@ -40,6 +40,8 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
     // It's okay to that `rustEnableClientClipboard(false)` is called after `rustUpdateClipboard`,
     // though the `lastUpdatedClipData` will be set to null once.
     private var lastUpdatedClipData: ClipData? = null
+    @Volatile
+    private var lastUpdatedText: String? = null
     private var isClientEnabled = true;
     private var _isCaptureStarted = false;
 
@@ -153,6 +155,33 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         checkPrimaryClip(isClient)
     }
 
+    fun onShizukuClipboardText(text: String) {
+        if (!isClientEnabled) return
+        if (text.isEmpty() || text == lastUpdatedText) return
+        lastUpdatedText = text
+        try {
+            val content = com.google.protobuf.ByteString.copyFromUtf8(text)
+            val clips = MultiClipboards.newBuilder()
+                .addClipboards(
+                    Clipboard.newBuilder()
+                        .setFormat(ClipboardFormat.Text)
+                        .setContent(content)
+                        .build()
+                )
+                .build()
+                .toByteArray()
+            val clipsBuf = ByteBuffer.allocateDirect(clips.size + 1).apply {
+                put(1.toByte()) // client
+                put(clips)
+            }
+            clipsBuf.flip()
+            Log.d(logTag, "Shizuku background clipboard sync -> remote (${text.length} chars)")
+            FFI.onClipboardUpdate(clipsBuf)
+        } catch (e: Exception) {
+            Log.w(logTag, "onShizukuClipboardText failed: ${e.message}")
+        }
+    }
+
     @Keep
     fun rustUpdateClipboard(clips: ByteArray) {
         val clips = MultiClipboards.parseFrom(clips)
@@ -208,11 +237,18 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
             return
         }
 
+        lastUpdatedText = text
+        var shizukuSet = false
+        if (ShizukuBridge.isBound) {
+            shizukuSet = ShizukuBridge.setClipboardText(text)
+        }
         try {
             clipboardManager.setPrimaryClip(clipData)
             lastUpdatedClipData = clipData
         } catch (e: Exception) {
-            Log.e(logTag, "Failed to set primary clip", e)
+            if (!shizukuSet) {
+                Log.e(logTag, "Failed to set primary clip", e)
+            }
         }
     }
 }

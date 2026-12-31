@@ -74,6 +74,8 @@ class MainService : Service() {
             }
             Log.d(logTag,"Turn on Screen")
             wakeLock.acquire(5000)
+        } else if (ShizukuBridge.isBound) {
+            ShizukuBridge.injectMouse(kind, mask, x, y)
         } else {
             when (kind) {
                 0 -> { // touch
@@ -91,6 +93,9 @@ class MainService : Service() {
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
     fun rustKeyEventInput(input: ByteArray) {
+        if (ShizukuBridge.isBound && ShizukuBridge.injectRustKeyEvent(input)) {
+            return
+        }
         InputService.ctx?.onKeyEvent(input)
     }
 
@@ -257,7 +262,7 @@ class MainService : Service() {
         val homePath = applicationContext.getExternalFilesDir(null)?.absolutePath
             ?: applicationContext.filesDir.absolutePath
         FFI.startServer(configPath, homePath, "")
-        FFI.setInputServiceOpen(InputService.isOpen)
+        FFI.setInputServiceOpen(InputService.isOpen || ShizukuBridge.isBound)
 
         createForegroundNotification()
     }
@@ -704,7 +709,7 @@ class MainService : Service() {
         Handler(Looper.getMainLooper()).post {
             MainActivity.flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
-                mapOf("name" to "input", "value" to InputService.isOpen.toString())
+                mapOf("name" to "input", "value" to (InputService.isOpen || ShizukuBridge.isBound).toString())
             )
         }
         return isReady
