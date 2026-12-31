@@ -111,6 +111,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   String? _sharedMountFolderName;
   String _shizukuState = 'unknown';
   String _shizukuDavMode = 'saf';
+  int _shizukuAdbPort = 0;
 
   _SettingsState() {
     _enableAbr = option2bool(
@@ -169,9 +170,13 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         if (parsed is Map) {
           final nextState = parsed['state'] as String? ?? 'unknown';
           final nextDav = parsed['davMode'] as String? ?? 'saf';
-          if (nextState != _shizukuState || nextDav != _shizukuDavMode) {
+          final nextAdb = (parsed['adbPort'] as num?)?.toInt() ?? 0;
+          if (nextState != _shizukuState ||
+              nextDav != _shizukuDavMode ||
+              nextAdb != _shizukuAdbPort) {
             _shizukuState = nextState;
             _shizukuDavMode = nextDav;
+            _shizukuAdbPort = nextAdb;
             if (triggerSetState && mounted) {
               setState(() {});
             }
@@ -186,7 +191,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   String _shizukuStatusText() {
     switch (_shizukuState) {
       case 'bound':
-        return '已激活（/sdcard 全盘挂载 · 后台剪贴板 · 免无障碍注入）';
+        final adbText =
+            _shizukuAdbPort > 0 ? 'ADB:$_shizukuAdbPort' : 'ADB:未检测到';
+        return '已激活（/sdcard · 后台剪贴板 · 免无障碍 · $adbText）';
       case 'unauthorized':
         return 'Shizuku 已运行，点击授权';
       case 'ready':

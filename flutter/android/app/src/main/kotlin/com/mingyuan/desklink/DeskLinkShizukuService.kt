@@ -451,6 +451,55 @@ class DeskLinkShizukuService @Keep constructor() : IDeskLinkShizukuService.Stub(
         }
     }
 
+    private fun findAdbPortFromProcNet(): Int {
+        val myDavPort = davSocket?.localPort ?: -1
+        val myUid = Process.myUid().toString()
+        val files = listOf("/proc/net/tcp6", "/proc/net/tcp")
+        for (path in files) {
+            try {
+                val lines = File(path).readLines()
+                for (i in 1 until lines.size) {
+                    val cols = lines[i].trim().split(Regex("\\s+"))
+                    if (cols.size < 8) continue
+                    val state = cols[3]
+                    val uid = cols[7]
+                    if (state != "0A" || uid != myUid) continue
+                    val localAddr = cols[1]
+                    val portHex = localAddr.substringAfter(':', "")
+                    val port = portHex.toIntOrNull(16) ?: continue
+                    if (port in 5555..65535 && port != myDavPort && port != 5037) {
+                        if (isLoopbackPortOpen(port)) {
+                            Log.i(TAG, "findAdbPortFromProcNet matched uid=$uid port=$port in $path")
+                            return port
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "read $path failed: ${e.message}")
+            }
+        }
+        return 0
+    }
+
+    private fun findAdbPortFromDumpsys(): Int {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("dumpsys", "adb"))
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            val regex = Regex("(?:tls_port|wifi_port|port)[=:\\s]+(\\d{4,5})")
+            for (m in regex.findAll(out)) {
+                val port = m.groupValues[1].toIntOrNull() ?: continue
+                if (port in 5555..65535 && port != 5037 && isLoopbackPortOpen(port)) {
+                    Log.i(TAG, "findAdbPortFromDumpsys matched port=$port")
+                    return port
+                }
+            }
+            0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     override fun findAdbPort(): Int {
         val tcpProp = readPropInt("service.adb.tcp.port")
         if (tcpProp > 0 && isLoopbackPortOpen(tcpProp)) return tcpProp
@@ -458,29 +507,12 @@ class DeskLinkShizukuService @Keep constructor() : IDeskLinkShizukuService.Stub(
         val tlsProp = readPropInt("service.adb.tls.port")
         if (tlsProp > 0 && isLoopbackPortOpen(tlsProp)) return tlsProp
 
-        // Fallback: inspect listening sockets of adbd (same uid=2000 shell)
-        val cmds = listOf(
-            arrayOf("ss", "-tlnp"),
-            arrayOf("netstat", "-tlnp"),
-        )
-        val portRegex = Regex(":(\\d+)\\s")
-        for (cmd in cmds) {
-            try {
-                val p = Runtime.getRuntime().exec(cmd)
-                val lines = p.inputStream.bufferedReader().readLines()
-                p.waitFor()
-                for (line in lines) {
-                    if (!line.contains("adbd")) continue
-                    for (m in portRegex.findAll(line)) {
-                        val port = m.groupValues[1].toIntOrNull() ?: continue
-                        if (port >= 5555 && port != 5037 && isLoopbackPortOpen(port)) {
-                            return port
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
+        val fromDumpsys = findAdbPortFromDumpsys()
+        if (fromDumpsys > 0) return fromDumpsys
+
+        val fromProc = findAdbPortFromProcNet()
+        if (fromProc > 0) return fromProc
+
         return 0
     }
 
