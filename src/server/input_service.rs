@@ -1920,16 +1920,11 @@ fn process_unicode(en: &mut Enigo, chr: u32) {
 }
 
 fn process_seq(en: &mut Enigo, sequence: &str) {
-    // On Wayland with uinput mode:
-    // - pure ASCII printable sequence: input via key sequence (custom keyboard path)
-    // - any non-ASCII present: input whole sequence via clipboard to preserve order
+    // On Wayland with uinput mode, commit Seq (soft-keyboard / pasted text)
+    // via clipboard so ASCII letters also bypass the host CJK IME.
     #[cfg(target_os = "linux")]
     if !crate::platform::linux::is_x11() && wayland_use_uinput() {
-        if sequence.chars().all(is_ascii_printable) {
-            en.key_sequence(sequence);
-        } else {
-            input_text_via_clipboard_server(en, sequence);
-        }
+        input_text_via_clipboard_server(en, sequence);
         return;
     }
 
@@ -2295,13 +2290,10 @@ fn translate_keyboard_mode(evt: &KeyEvent) {
                         return;
                     }
 
-                    // Normal text input: release Shift and use clipboard
+                    // Normal text input: release Shift and use clipboard so ASCII
+                    // soft-keyboard text also bypasses the host CJK IME.
                     release_shift_for_char_input(&mut en);
-                    if seq.chars().all(is_ascii_printable) {
-                        en.key_sequence(seq);
-                    } else {
-                        input_text_via_clipboard_server(&mut en, seq);
-                    }
+                    input_text_via_clipboard_server(&mut en, seq);
                     return;
                 }
             }
