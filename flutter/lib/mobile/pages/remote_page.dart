@@ -454,9 +454,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     if (char == '\n') {
-      char = 'VK_RETURN';
-    } else if (char == ' ') {
-      char = 'VK_SPACE';
+      inputModel.inputKey('VK_RETURN');
+      return;
+    }
+    if (char == ' ') {
+      inputModel.inputKey('VK_SPACE');
+      return;
+    }
+    if (isAndroid &&
+        char.isNotEmpty &&
+        !inputModel.ctrl &&
+        !inputModel.alt &&
+        !inputModel.command) {
+      bind.sessionInputString(sessionId: sessionId, value: char);
+      return;
     }
     inputModel.inputKey(char);
   }
