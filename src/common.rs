@@ -701,9 +701,45 @@ impl Drop for CheckTestNatType {
     }
 }
 
+pub fn refresh_nat_type_if_symmetric() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if Config::get_nat_type() != NatType::SYMMETRIC as i32 {
+        return;
+    }
+    static LAST_TRIGGER_SECS: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_TRIGGER_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < 60 {
+        return;
+    }
+    if LAST_TRIGGER_SECS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+    {
+        log::info!("Refreshing NAT type because current state is SYMMETRIC");
+        test_nat_type();
+    }
+}
+
 pub fn test_nat_type() {
     test_ipv6_sync();
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Once,
+    };
+    static WATCHER_INIT: Once = Once::new();
+    WATCHER_INIT.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(180));
+            let is_direct = Config::get_socks().is_none() && !config::use_ws();
+            if is_direct && Config::get_nat_type() == NatType::SYMMETRIC as i32 {
+                refresh_nat_type_if_symmetric();
+            }
+        });
+    });
     std::thread::spawn(move || {
         static IS_RUNNING: AtomicBool = AtomicBool::new(false);
         if IS_RUNNING.load(Ordering::SeqCst) {
@@ -755,42 +791,50 @@ async fn test_nat_type_() -> ResultType<bool> {
         serial,
         ..Default::default()
     });
-    let mut port1 = 0;
-    let mut port2 = 0;
-    let mut local_addr = None;
-    for i in 0..2 {
-        let server = if i == 0 { &*server1 } else { &*server2 };
-        let mut socket =
-            socket_client::connect_tcp_local(server, local_addr, CONNECT_TIMEOUT).await?;
-        if i == 0 {
-            // reuse the local addr is required for nat test
-            local_addr = Some(socket.local_addr());
-            Config::set_option(
-                "local-ip-addr".to_owned(),
-                socket.local_addr().ip().to_string(),
-            );
-        }
-        socket.send(&msg_out).await?;
-        if let Some(msg_in) = get_next_nonkeyexchange_msg(&mut socket, None).await {
-            if let Some(rendezvous_message::Union::TestNatResponse(tnr)) = msg_in.union {
-                log::debug!("Got nat response from {}: port={}", server, tnr.port);
-                if i == 0 {
-                    port1 = tnr.port;
-                } else {
-                    port2 = tnr.port;
-                }
+    let mut final_nat: Option<NatType> = None;
+    for attempt in 0..3 {
+        let mut port1 = 0;
+        let mut port2 = 0;
+        let mut local_addr = None;
+        for i in 0..2 {
+            let server = if i == 0 { &*server1 } else { &*server2 };
+            let mut socket =
+                socket_client::connect_tcp_local(server, local_addr, CONNECT_TIMEOUT).await?;
+            if i == 0 {
+                // reuse the local addr is required for nat test
+                local_addr = Some(socket.local_addr());
+                Config::set_option(
+                    "local-ip-addr".to_owned(),
+                    socket.local_addr().ip().to_string(),
+                );
             }
-        } else {
-            break;
+            socket.send(&msg_out).await?;
+            if let Some(msg_in) = get_next_nonkeyexchange_msg(&mut socket, None).await {
+                if let Some(rendezvous_message::Union::TestNatResponse(tnr)) = msg_in.union {
+                    log::debug!("Got nat response from {}: port={}", server, tnr.port);
+                    if i == 0 {
+                        port1 = tnr.port;
+                    } else {
+                        port2 = tnr.port;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        if port1 > 0 && port2 > 0 {
+            if port1 == port2 {
+                final_nat = Some(NatType::ASYMMETRIC);
+                break;
+            }
+            final_nat = Some(NatType::SYMMETRIC);
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            }
         }
     }
-    let ok = port1 > 0 && port2 > 0;
-    if ok {
-        let t = if port1 == port2 {
-            NatType::ASYMMETRIC
-        } else {
-            NatType::SYMMETRIC
-        };
+    let ok = final_nat.is_some();
+    if let Some(t) = final_nat {
         Config::set_nat_type(t as _);
         log::info!("Tested nat type: {:?} in {:?}", t, start.elapsed());
     }

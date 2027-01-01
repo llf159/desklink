@@ -770,6 +770,7 @@ impl RendezvousMediator {
             uuid,
             secure,
         );
+        crate::common::refresh_nat_type_if_symmetric();
 
         let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
         // A relay response carrying an answer carries this machine's ICE candidates with it, so
